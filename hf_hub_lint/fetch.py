@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from hf_hub_lint.repo_type import detect_repo_type
+
 API = "https://huggingface.co/api"
 RAW = "https://huggingface.co"
 TIMEOUT = 15
@@ -45,12 +47,7 @@ class HubClient:
         """Fetch + normalize a Hub repo into the payload the checks consume."""
         meta_raw = self._get(f"{self.api}/models/{repo_id}")
         meta: dict[str, Any] = json.loads(meta_raw)
-        repo_type = "model"
-        if "modelId" not in meta and "sdk" in meta:
-            repo_type = "space"
-        # datasets expose `id` + `tags`; models expose `modelId`.
-        if "modelId" not in meta and "dataset" in str(meta.get("tags", "")).lower():
-            repo_type = "dataset"
+        repo_type = detect_repo_type(meta)
         try:
             card = self._get(f"{self.raw}/{repo_id}/raw/main/README.md")
         except FetchError:
