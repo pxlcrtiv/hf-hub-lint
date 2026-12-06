@@ -1,15 +1,18 @@
 """Check definitions.
 
-Every check is a pure function over a normalized payload dict:
+Every check is a pure function over a resolved ``Facts`` object that
+``run_checks`` builds once per payload:
 
-    payload = {
-        "repo_id": str,
-        "type": "model" | "dataset" | "space",
-        "card": str | None,            # README.md / model card text
-        "frontmatter": FrontmatterParseResult,  # single parse of the card
-        "meta": dict | None,           # HF API metadata (tags, license, ...)
-        "files": list[str] | None,     # file names at repo root
-    }
+    Facts(
+        card=str,                   # README.md / model card text
+        meta=dict,                  # HF API metadata (tags, license, ...)
+        files=tuple[str, ...],      # file names at repo root
+        frontmatter=FrontmatterParseResult,  # the single parse of the card
+    )
+
+The caller supplies the normalized payload (repo_id, type, card, meta, files).
+``run_checks`` parses the card itself and never reads a pre-parsed
+``frontmatter`` key: the card is the only source of card text.
 
 Checks MUST be deterministic and MUST NOT do I/O (no network, no fs).
 Findings carry (id, severity, title, detail, fix).
@@ -17,26 +20,31 @@ Findings carry (id, severity, title, detail, fix).
 Public interface
 ----------------
 run_checks(payload, repo_type) -> list[Finding]
-    Dispatch every check applicable to ``repo_type``, collect their findings,
-    dedupe by (id, severity), sort by severity desc then id asc, and return.
+    Parse ``payload["card"]`` once into the Facts object below, dispatch each
+    check whose ``applies_to`` covers ``repo_type``, collect findings, dedupe
+    by (id, severity), sort by severity (error, warn, info) then id asc, and
+    return.
 
 A finding's id/severity/title is the SINGLE SOURCE OF TRUTH: it is authored
 by the check that produces it, and no registry entry holds a separate copy
 that can drift (the old Check.id/severity/title were deleted).
 
 Fields removed after the refactor
----------------------------------
+--------------------------------
 - Check.id / Check.severity / Check.title: no longer stored on the registry
   entry; each finding carries its own (single-sourced) id/severity/title.
 - Finding.applies_to: no longer used; dispatch is resolved by the Check
   registry's applies_to, so a per-finding applies_to is dead surface.
+- Per-check repo-type guards: deleted.  A check's repo-type applicability is
+  the registry's ``applies_to`` entry alone; a guard inside a check body would
+  be a second, driftable source of the same rule.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from hf_hub_lint.frontmatter import FrontmatterParseResult
+from hf_hub_lint.frontmatter import FrontmatterParseResult, parse_card
 
 # Recognized repository types on the Hub.
 VALID_SPACE_SDKS = {"streamlit", "gradio", "static", "docker", "custom"}
@@ -64,30 +72,32 @@ class Finding:
     fix: str = ""
 
 
+@dataclass(frozen=True)
+class Facts:
+    """Everything a check needs, resolved once by ``run_checks``.
+
+    ``frontmatter`` is the single parse of the card; check bodies read
+    ``frontmatter.data`` and never the payload's own keys.
+    """
+
+    card: str
+    meta: dict
+    files: tuple[str, ...]
+    frontmatter: FrontmatterParseResult
+
+
 @dataclass
 class Check:
     applies_to: tuple[str, ...]
-    run: callable  # (payload) -> list[Finding] | None
-
-
-def _fm(payload) -> dict:
-    """Read parsed metadata from the single frontmatter result in the payload."""
-    result = payload.get("frontmatter")
-    if isinstance(result, FrontmatterParseResult):
-        return result.data
-    return result or {}
-
-
-def _meta(payload) -> dict:
-    return payload.get("meta") or {}
+    run: callable  # (facts: Facts) -> list[Finding] | None
 
 
 # ---------------------------------------------------------------------------
 # Check implementations
 # ---------------------------------------------------------------------------
 
-def ch_card_present(p: dict) -> list[Finding]:
-    card = (p.get("card") or "").strip()
+def ch_card_present(f: Facts) -> list[Finding]:
+    card = f.card.strip()
     if len(card) < 40:
         return [Finding(
             id="CARD_MISSING", severity="error",
@@ -98,8 +108,8 @@ def ch_card_present(p: dict) -> list[Finding]:
     return []
 
 
-def ch_card_length(p: dict) -> list[Finding]:
-    card = p.get("card") or ""
+def ch_card_length(f: Facts) -> list[Finding]:
+    card = f.card
     if 40 <= len(card.strip()) < 250:
         return [Finding(
             id="CARD_TRIM", severity="info",
@@ -110,17 +120,12 @@ def ch_card_length(p: dict) -> list[Finding]:
     return []
 
 
-def ch_frontmatter(p: dict) -> list[Finding]:
-    """Report frontmatter problems from the engine's single parse result."""
-    result = p.get("frontmatter")
-    if isinstance(result, FrontmatterParseResult):
-        if result.success:
-            return []
-        errors = list(result.errors)
-    else:
-        errors = []
-        if result:  # tolerate a pre-parsed dict passed directly to the check
-            return []
+def ch_frontmatter(f: Facts) -> list[Finding]:
+    """Report frontmatter problems from the parse that run_checks performed."""
+    result = f.frontmatter
+    if result.success:
+        return []
+    errors = list(result.errors)
     detail = (
         "The Hub renders structured metadata (license, tags, metrics) from the card's frontmatter block."
     )
@@ -134,10 +139,8 @@ def ch_frontmatter(p: dict) -> list[Finding]:
     )]
 
 
-def ch_license(p: dict) -> list[Finding]:
-    meta = _meta(p)
-    fm = _fm(p)
-    license_val = meta.get("license") or fm.get("license") or ""
+def ch_license(f: Facts) -> list[Finding]:
+    license_val = f.meta.get("license") or f.frontmatter.data.get("license") or ""
     if isinstance(license_val, list):
         license_val = license_val[0] if license_val else ""
     if license_val:
@@ -157,8 +160,8 @@ def ch_license(p: dict) -> list[Finding]:
     )]
 
 
-def ch_tags(p: dict) -> list[Finding]:
-    tags = _meta(p).get("tags") or []
+def ch_tags(f: Facts) -> list[Finding]:
+    tags = f.meta.get("tags") or []
     if isinstance(tags, str):
         tags = [tags]
     if len(tags) >= 3:
@@ -171,10 +174,8 @@ def ch_tags(p: dict) -> list[Finding]:
     )]
 
 
-def ch_library(p: dict) -> list[Finding]:
-    if p.get("type") != "model":
-        return []
-    lib = _meta(p).get("library_name") or _fm(p).get("library_name") or ""
+def ch_library(f: Facts) -> list[Finding]:
+    lib = f.meta.get("library_name") or f.frontmatter.data.get("library_name") or ""
     if not lib:
         return [Finding(
             id="LIBRARY_NAME", severity="warn",
@@ -192,9 +193,8 @@ def ch_library(p: dict) -> list[Finding]:
     return []
 
 
-def ch_datasets(p: dict) -> list[Finding]:
-    fm = _fm(p)
-    datasets = fm.get("datasets") or _meta(p).get("datasets") or []
+def ch_datasets(f: Facts) -> list[Finding]:
+    datasets = f.frontmatter.data.get("datasets") or f.meta.get("datasets") or []
     if datasets:
         return []
     return [Finding(
@@ -205,10 +205,8 @@ def ch_datasets(p: dict) -> list[Finding]:
     )]
 
 
-def ch_base_model(p: dict) -> list[Finding]:
-    if p.get("type") != "model":
-        return []
-    base = _fm(p).get("base_model")
+def ch_base_model(f: Facts) -> list[Finding]:
+    base = f.frontmatter.data.get("base_model")
     if base:
         return []
     return [Finding(
@@ -219,10 +217,8 @@ def ch_base_model(p: dict) -> list[Finding]:
     )]
 
 
-def ch_metrics(p: dict) -> list[Finding]:
-    if p.get("type") != "model":
-        return []
-    metrics = _fm(p).get("metrics") or _meta(p).get("metrics") or []
+def ch_metrics(f: Facts) -> list[Finding]:
+    metrics = f.frontmatter.data.get("metrics") or f.meta.get("metrics") or []
     if metrics:
         return []
     return [Finding(
@@ -233,10 +229,8 @@ def ch_metrics(p: dict) -> list[Finding]:
     )]
 
 
-def ch_config_json(p: dict) -> list[Finding]:
-    if p.get("type") != "model":
-        return []
-    files = p.get("files") or []
+def ch_config_json(f: Facts) -> list[Finding]:
+    files = f.files
     if "config.json" not in files:
         return [Finding(
             id="CONFIG_JSON", severity="warn",
@@ -247,10 +241,8 @@ def ch_config_json(p: dict) -> list[Finding]:
     return []
 
 
-def ch_space_sdk(p: dict) -> list[Finding]:
-    if p.get("type") != "space":
-        return []
-    sdk = _fm(p).get("sdk") or _meta(p).get("sdk") or ""
+def ch_space_sdk(f: Facts) -> list[Finding]:
+    sdk = f.frontmatter.data.get("sdk") or f.meta.get("sdk") or ""
     if sdk in VALID_SPACE_SDKS:
         return []
     if sdk:
@@ -268,10 +260,8 @@ def ch_space_sdk(p: dict) -> list[Finding]:
     )]
 
 
-def ch_pipeline_tag(p: dict) -> list[Finding]:
-    if p.get("type") != "model":
-        return []
-    tag = _meta(p).get("pipeline_tag") or _fm(p).get("pipeline_tag") or ""
+def ch_pipeline_tag(f: Facts) -> list[Finding]:
+    tag = f.meta.get("pipeline_tag") or f.frontmatter.data.get("pipeline_tag") or ""
     if tag:
         return []
     return [Finding(
@@ -282,8 +272,8 @@ def ch_pipeline_tag(p: dict) -> list[Finding]:
     )]
 
 
-def ch_http_links(p: dict) -> list[Finding]:
-    card = p.get("card") or ""
+def ch_http_links(f: Facts) -> list[Finding]:
+    card = f.card
     if "http://" in card:
         return [Finding(
             id="INSECURE_URL", severity="warn",
@@ -294,10 +284,8 @@ def ch_http_links(p: dict) -> list[Finding]:
     return []
 
 
-def ch_card_sections(p: dict) -> list[Finding]:
-    card = p.get("card") or ""
-    if p.get("type") not in ("model", "dataset"):
-        return []
+def ch_card_sections(f: Facts) -> list[Finding]:
+    card = f.card
     missing = [s for s in ("## Model Details", "## Uses", "## Limitations") if s.lower() not in card.lower()]
     if len(missing) <= 1:
         return []
@@ -331,19 +319,28 @@ def run_checks(payload: dict, repo_type: str) -> list[Finding]:
     """Run every check applicable to ``repo_type`` and return its findings.
 
     The single interface for the checks module. It:
-      1. dispatches each check to those whose ``applies_to`` covers ``repo_type``,
-      2. runs the check body against the payload,
-      3. dedupe findings by (id, severity),
-      4. sorts by severity (error < warn < info) then id ascending,
-      5. returns the resulting list of Findings.
+      1. parses ``payload["card"]`` once and builds the resolved ``Facts``
+         object (card text, API metadata, root files, one frontmatter parse),
+      2. dispatches each check to those whose ``applies_to`` covers ``repo_type``,
+      3. runs the check body against those facts,
+      4. dedupes findings by (id, severity),
+      5. sorts by severity (error, warn, info) then id ascending,
+      6. returns the resulting list of Findings.
 
-    The Finding's id/severity/title is the single source of truth (defined in
-    the check body, not duplicated in a registry entry).
+    The payload is the sole input: a caller never has to pre-parse the card or
+    inject a ``frontmatter`` entry.  Check bodies receive ``Facts``, not the
+    payload, so they cannot read stale or missing frontmatter.
     """
+    facts = Facts(
+        card=payload.get("card") or "",
+        meta=payload.get("meta") or {},
+        files=tuple(payload.get("files") or ()),
+        frontmatter=parse_card(payload.get("card")),
+    )
     findings: list[Finding] = []
     for check in CHECKS:
         if repo_type in check.applies_to:
-            got = check.run(payload)
+            got = check.run(facts)
             if got:
                 findings.extend(got)
 

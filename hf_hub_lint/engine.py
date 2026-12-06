@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from hf_hub_lint.checks import Finding, run_checks
-from hf_hub_lint.frontmatter import parse_card
 
 SEVERITY_WEIGHT = {"error": 1.0, "warn": 0.5, "info": 0.0}
 BANDS = [(90, "A (excellent)"), (75, "B (good)"), (60, "C (needs work)"), (0, "D (poor)")]
@@ -36,12 +35,9 @@ def lint_payload(payload: dict) -> LintResult:
     """Run all applicable checks; payloads come from HubClient.normalize() or a fixture file.
 
     The checks module is collapsed behind ``run_checks(payload, repo_type)``, which
-    handles dispatch, dedup and sort. This function adds the score, band and
-    severity counts on top.
+    parses the card once, handles dispatch, dedup and sort. This function adds
+    the score, band and severity counts on top.
     """
-    payload = dict(payload)
-    payload["frontmatter"] = parse_card(payload.get("card"))
-
     repo_type = payload.get("type", "model")
     result = LintResult(repo_id=payload.get("repo_id", "?"), repo_type=repo_type)
     result.findings = run_checks(payload, repo_type)

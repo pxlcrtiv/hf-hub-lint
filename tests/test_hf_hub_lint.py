@@ -1,12 +1,13 @@
 """Offline test suite for hf-hub-lint — no network, deterministic."""
 
+import inspect
 import json
 from collections import defaultdict
 from pathlib import Path
 
 import pytest
 
-from hf_hub_lint.checks import Finding, run_checks
+from hf_hub_lint.checks import CHECKS, Finding, run_checks
 from hf_hub_lint.engine import lint_payload
 from hf_hub_lint.frontmatter import parse_card as parse_card_result
 from hf_hub_lint.report import render_json, render_markdown, render_text
@@ -244,6 +245,68 @@ def test_run_checks_exists():
     findings = run_checks(p, "model")
     assert isinstance(findings, list)
     assert all(isinstance(f, Finding) for f in findings)
+
+
+def test_run_checks_parses_frontmatter_from_card_itself():
+    """run_checks is the public seam: the card alone must be enough.
+
+    A normalized payload carries the raw card text; nothing else.  If the caller
+    forgets to pre-parse the frontmatter, the checks must still read license and
+    library_name from the card instead of reporting them as missing.
+    """
+    p = {
+        "repo_id": "x/y",
+        "type": "model",
+        "card": (
+            "---\n"
+            "license: mit\n"
+            "library_name: transformers\n"
+            "---\n"
+            "\n"
+            "## Model Details\n\n"
+            "A sentiment classifier fine-tuned on a small review dataset. "
+            "It runs on CPU in a few milliseconds per example and accepts a "
+            "single string of text.\n\n"
+            "## Uses\n\n"
+            "Sentiment analysis for short product reviews in English.\n\n"
+            "## Limitations\n\n"
+            "Not trained on out-of-domain text; ignore labels outside English."
+        ),
+        "meta": {},
+        "files": ["README.md"],
+    }
+    assert "frontmatter" not in p
+    ids = {f.id for f in run_checks(p, "model")}
+    assert "FRONTMATTER" not in ids
+    assert "LICENSE_MISSING" not in ids
+    assert "LIBRARY_NAME" not in ids
+
+
+def test_registry_dispatches_exactly_by_applies_to(monkeypatch):
+    """A check registered for a repo type is invoked for it, and no others."""
+    calls: list = []
+    for check in CHECKS:
+        original = check.run
+
+        def spy(facts, _original=original, _check=check):
+            calls.append(_check)
+            return _original(facts)
+
+        monkeypatch.setattr(check, "run", spy)
+
+    for repo_type in ("model", "dataset", "space"):
+        calls.clear()
+        run_checks({"card": "x" * 300, "meta": {}, "files": []}, repo_type)
+        assert calls == [c for c in CHECKS if repo_type in c.applies_to]
+
+
+def test_check_bodies_contain_no_repo_type_guards():
+    """The registry's applies_to is the only repo-type gate: no duplicated guard."""
+    for check in CHECKS:
+        src = inspect.getsource(check.run)
+        assert "repo_type" not in src, check.run.__name__
+        assert 'get("type")' not in src, check.run.__name__
+        assert '["type"]' not in src, check.run.__name__
 
 
 def test_run_checks_dispatches_by_repo_type():
