@@ -158,8 +158,19 @@ class HubClient:
                 f"that detect_repo_type classifies as {detected}"
             )
 
+    def _raw_url(self, repo_id: str, repo_type: str, filename: str) -> str:
+        """Type-aware raw file URL.
+
+        Models are served from the bare /<id>/raw/main/... path. Datasets and
+        spaces require the type prefix (/datasets/<id>/... or /spaces/<id>/...);
+        the bare path returns 401 for non-model repos on the real Hub.
+        """
+        if repo_type == "model":
+            return f"{self.raw}/{repo_id}/raw/main/{filename}"
+        return f"{self.raw}/{repo_type}s/{repo_id}/raw/main/{filename}"
+
     def _snapshot(self, repo_id: str, repo_type: str, meta: dict[str, Any]) -> RepoSnapshot:
-        card = self._read_optional(f"{self.raw}/{repo_id}/raw/main/README.md")
+        card = self._read_optional(self._raw_url(repo_id, repo_type, "README.md"))
         return RepoSnapshot(
             repo_id=repo_id,
             type=repo_type,
@@ -180,7 +191,7 @@ class HubClient:
             tree = json.loads(self._get(url))
         except (FetchError, json.JSONDecodeError):
             try:
-                if self._get(f"{self.raw}/{repo_id}/raw/main/config.json"):
+                if self._get(self._raw_url(repo_id, repo_type, "config.json")):
                     return ["config.json"]
             except FetchError:
                 pass

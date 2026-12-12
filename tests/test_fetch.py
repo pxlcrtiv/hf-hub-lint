@@ -59,9 +59,14 @@ def build(
         f"{API}/models/{REPO}": meta(model),
         f"{API}/datasets/{REPO}": meta(dataset),
         f"{API}/spaces/{REPO}": meta(space),
+        # Bare raw URL (used by model repos).
         f"{RAW}/{REPO}/raw/main/README.md": body(readme),
         f"{RAW}/{REPO}/raw/main/config.json": body(config),
     }
+    # Type-prefixed raw URLs (used by dataset/space repos on the real Hub).
+    for repo_type in ("dataset", "space"):
+        routes[f"{RAW}/{repo_type}s/{REPO}/raw/main/README.md"] = body(readme)
+        routes[f"{RAW}/{repo_type}s/{REPO}/raw/main/config.json"] = body(config)
     for repo_type in ("model", "dataset", "space"):
         routes[f"{API}/{repo_type}s/{REPO}/tree/main?recursive=false"] = body(tree)
     return FakeHub(routes)
@@ -81,7 +86,7 @@ def test_fetch_dataset_hit_after_model_401():
     assert fake.calls == [
         f"{API}/models/{REPO}",
         f"{API}/datasets/{REPO}",
-        f"{RAW}/{REPO}/raw/main/README.md",
+        f"{RAW}/datasets/{REPO}/raw/main/README.md",
         f"{API}/datasets/{REPO}/tree/main?recursive=false",
     ]
 
@@ -98,7 +103,7 @@ def test_fetch_space_hit_after_model_and_dataset_misses():
         f"{API}/models/{REPO}",
         f"{API}/datasets/{REPO}",
         f"{API}/spaces/{REPO}",
-        f"{RAW}/{REPO}/raw/main/README.md",
+        f"{RAW}/spaces/{REPO}/raw/main/README.md",
         f"{API}/spaces/{REPO}/tree/main?recursive=false",
     ]
 
@@ -251,3 +256,86 @@ def test_cli_reports_aggregate_error_for_all_401(monkeypatch, capsys):
     assert rc == 1
     assert "not found, gated, private, or not a Hub repo" in err
     assert "(tried model, dataset, space)" in err
+
+def test_dataset_reads_readme_from_type_prefixed_raw_url():
+    """Real Hub: bare /<id>/raw/main/README.md returns 401 for datasets/spaces;
+    the type-prefixed /datasets/<id>/raw/main/README.md is the readable one."""
+    fake = FakeHub({
+        f"{API}/models/{REPO}": (401, ""),
+        f"{API}/datasets/{REPO}": (200, json.dumps(DATASET_META)),
+        f"{API}/spaces/{REPO}": (404, ""),
+        # bare URL (wrong for datasets) behaves like real Hub: 401
+        f"{RAW}/{REPO}/raw/main/README.md": (401, ""),
+        # type-prefixed URL is the real one
+        f"{RAW}/datasets/{REPO}/raw/main/README.md": (200, "# Dataset Card\n\n" + "Detailed card. " * 40),
+        f"{API}/datasets/{REPO}/tree/main?recursive=false": (200, TREE),
+    })
+    snap = HubClient(fake=fake).fetch(REPO)
+    assert snap.type == "dataset"
+    assert snap.card is not None
+    assert "Dataset Card" in snap.card
+    assert fake.calls == [
+        f"{API}/models/{REPO}",
+        f"{API}/datasets/{REPO}",
+        f"{RAW}/datasets/{REPO}/raw/main/README.md",
+        f"{API}/datasets/{REPO}/tree/main?recursive=false",
+    ]
+
+
+def test_space_reads_readme_from_type_prefixed_raw_url():
+    """Spaces also need the /spaces/ prefix for raw files."""
+    fake = FakeHub({
+        f"{API}/models/{REPO}": (401, ""),
+        f"{API}/datasets/{REPO}": (404, ""),
+        f"{API}/spaces/{REPO}": (200, json.dumps(SPACE_META)),
+        f"{RAW}/{REPO}/raw/main/README.md": (401, ""),
+        f"{RAW}/spaces/{REPO}/raw/main/README.md": (200, "# Space Card\n"),
+        f"{API}/spaces/{REPO}/tree/main?recursive=false": (200, TREE),
+    })
+    snap = HubClient(fake=fake).fetch(REPO)
+    assert snap.type == "space"
+    assert snap.card == "# Space Card\n"
+    assert fake.calls == [
+        f"{API}/models/{REPO}",
+        f"{API}/datasets/{REPO}",
+        f"{API}/spaces/{REPO}",
+        f"{RAW}/spaces/{REPO}/raw/main/README.md",
+        f"{API}/spaces/{REPO}/tree/main?recursive=false",
+    ]
+
+
+def test_model_reads_readme_from_bare_raw_url():
+    """Models keep the bare raw URL ( /models/<id>/raw/... 404s on real Hub )."""
+    fake = FakeHub({
+        f"{API}/models/{REPO}": (200, json.dumps(MODEL_META)),
+        f"{RAW}/{REPO}/raw/main/README.md": (200, "# Model Card\n"),
+        f"{API}/models/{REPO}/tree/main?recursive=false": (200, TREE),
+    })
+    snap = HubClient(fake=fake).fetch(REPO)
+    assert snap.type == "model"
+    assert snap.card == "# Model Card\n"
+    assert fake.calls == [
+        f"{API}/models/{REPO}",
+        f"{RAW}/{REPO}/raw/main/README.md",
+        f"{API}/models/{REPO}/tree/main?recursive=false",
+    ]
+
+
+def test_dataset_config_fallback_uses_type_prefixed_raw_url():
+    """config.json fallback must also use the type-prefixed raw URL."""
+    fake = FakeHub({
+        f"{API}/models/{REPO}": (401, ""),
+        f"{API}/datasets/{REPO}": (200, json.dumps(DATASET_META)),
+        f"{API}/spaces/{REPO}": (404, ""),
+        f"{RAW}/{REPO}/raw/main/README.md": (401, ""),
+        f"{RAW}/datasets/{REPO}/raw/main/README.md": (200, "# Card\n"),
+        f"{API}/datasets/{REPO}/tree/main?recursive=false": (404, ""),
+        # bare config.json wrong for dataset
+        f"{RAW}/{REPO}/raw/main/config.json": (401, ""),
+        f"{RAW}/datasets/{REPO}/raw/main/config.json": (200, '{"architectures": ["X"]}'),
+    })
+    snap = HubClient(fake=fake).fetch(REPO)
+    assert snap.files == ["config.json"]
+    assert f"{RAW}/datasets/{REPO}/raw/main/config.json" in fake.calls
+    assert f"{RAW}/{REPO}/raw/main/config.json" not in fake.calls
+
