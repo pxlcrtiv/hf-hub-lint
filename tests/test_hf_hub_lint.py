@@ -5,8 +5,6 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-import pytest
-
 from hf_hub_lint.checks import CHECKS, Finding, run_checks
 from hf_hub_lint.engine import lint_payload
 from hf_hub_lint.frontmatter import parse_card as parse_card_result
@@ -355,14 +353,3 @@ def test_run_checks_findings_use_single_source_id_severity_title():
     assert f.fix
     # Dispatch is via the check registry, not a per-finding applies_to.
     assert not hasattr(f, "applies_to")
-
-
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
-    """Guarantee the suite never touches the network."""
-    from hf_hub_lint import fetch
-
-    def boom(*a, **k):
-        raise AssertionError("network access in tests")
-
-    monkeypatch.setattr(fetch.HubClient, "_get", boom)

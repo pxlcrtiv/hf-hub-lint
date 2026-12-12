@@ -32,7 +32,7 @@ class LintResult:
 
 
 def lint_payload(payload: dict) -> LintResult:
-    """Run all applicable checks; payloads come from HubClient.normalize() or a fixture file.
+    """Run all applicable checks; payloads come from HubClient.fetch() or a fixture file.
 
     The checks module is collapsed behind ``run_checks(payload, repo_type)``, which
     parses the card once, handles dispatch, dedup and sort. This function adds
