@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Live mode resolves a repo's type by probing model, dataset, and space, so
+  public datasets and spaces lint instead of failing with a spurious 401.
+  An all-miss lookup now raises one aggregate "not found, gated, private, or
+  not a Hub repo" error instead of guessing "gated".
+- `HubClient.normalize` is a thin alias for the new `HubClient.fetch`, which
+  returns a `RepoSnapshot` (no dead `frontmatter` key).
+
 ## [0.1.0] — 2026-08-24
 
 ### Added

@@ -55,11 +55,15 @@ def main(argv: list[str] | None = None) -> int:
             payload.setdefault("files", [])
             src = f"fixture:{args.fixture}"
         else:
-            payload = HubClient().normalize(args.repo_id)
+            payload = HubClient().fetch(args.repo_id).to_dict()
             src = f"hub:{payload['repo_id']}"
     except FetchError as e:
         print(f"error: could not fetch repo — {e}", file=sys.stderr)
-        print("tip: use --fixture to lint offline, or check the repo is public.", file=sys.stderr)
+        print(
+            "tip: use --fixture to lint offline, or check the repo is public "
+            "and exists on the Hub.",
+            file=sys.stderr,
+        )
         return 1
     except (json.JSONDecodeError, ValueError, OSError) as e:
         print(f"error: bad fixture or API response — {e}", file=sys.stderr)
