@@ -49,10 +49,9 @@ def main(argv: list[str] | None = None) -> int:
             payload = _load_fixture(args.fixture)
             if args.type:
                 payload["type"] = args.type
+            # Fixture-specific identity only: card/meta/files defaults live
+            # in normalize_payload (hf_hub_lint.payload), not here.
             payload.setdefault("repo_id", Path(args.fixture).stem)
-            payload.setdefault("card", "")
-            payload.setdefault("meta", {})
-            payload.setdefault("files", [])
             src = f"fixture:{args.fixture}"
         else:
             payload = HubClient().fetch(args.repo_id).to_dict()

@@ -10,7 +10,9 @@ Every check is a pure function over a resolved ``Facts`` object that
         frontmatter=FrontmatterParseResult,  # the single parse of the card
     )
 
-The caller supplies the normalized payload (repo_id, type, card, meta, files).
+The caller supplies the normalized payload (repo_id, type, card, meta, files);
+``normalize_payload`` in ``hf_hub_lint.payload`` is the single home of those
+keys' defaults and coercions.
 ``run_checks`` parses the card itself and never reads a pre-parsed
 ``frontmatter`` key: the card is the only source of card text.
 
@@ -45,6 +47,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from hf_hub_lint.frontmatter import FrontmatterParseResult, parse_card
+from hf_hub_lint.payload import normalize_payload
 
 # Recognized repository types on the Hub.
 VALID_SPACE_SDKS = {"streamlit", "gradio", "static", "docker", "custom"}
@@ -319,8 +322,9 @@ def run_checks(payload: dict, repo_type: str) -> list[Finding]:
     """Run every check applicable to ``repo_type`` and return its findings.
 
     The single interface for the checks module. It:
-      1. parses ``payload["card"]`` once and builds the resolved ``Facts``
-         object (card text, API metadata, root files, one frontmatter parse),
+      1. normalizes the raw payload through ``normalize_payload`` (the single
+         home of the key defaults) and builds the resolved ``Facts`` object
+         (card text, API metadata, root files, one frontmatter parse),
       2. dispatches each check to those whose ``applies_to`` covers ``repo_type``,
       3. runs the check body against those facts,
       4. dedupes findings by (id, severity),
@@ -331,11 +335,12 @@ def run_checks(payload: dict, repo_type: str) -> list[Finding]:
     inject a ``frontmatter`` entry.  Check bodies receive ``Facts``, not the
     payload, so they cannot read stale or missing frontmatter.
     """
+    p = normalize_payload(payload)
     facts = Facts(
-        card=payload.get("card") or "",
-        meta=payload.get("meta") or {},
-        files=tuple(payload.get("files") or ()),
-        frontmatter=parse_card(payload.get("card")),
+        card=p.card,
+        meta=p.meta,
+        files=p.files,
+        frontmatter=parse_card(p.card),
     )
     findings: list[Finding] = []
     for check in CHECKS:

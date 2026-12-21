@@ -108,12 +108,15 @@ Sample report: [examples/demo-report.md](examples/demo-report.md)
 ```text
 hf_hub_lint/
   checks.py    # 14 pure, deterministic check functions (no I/O)
+  payload.py   # normalize_payload: the one home of payload key defaults
   fetch.py     # injectable public-Hub client (urllib only)
   engine.py    # scoring + severity ordering
+  frontmatter.py  # model-card YAML frontmatter parser (pure)
+  repo_type.py    # offline repo-type detection (pure)
   report.py    # text / markdown / JSON renderers
   cli.py       # argparse CLI
   data/fixtures/  # model, dataset, space fixtures (offline demos + tests)
-tests/         # 20 offline tests, zero network
+tests/         # offline tests, zero network
 scripts/       # daily_update.py (Daily Green) + tips_pool.json
 ```
 
