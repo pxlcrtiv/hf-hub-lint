@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from hf_hub_lint.checks import Finding, run_checks
+from hf_hub_lint.payload import normalize_payload
 
 SEVERITY_WEIGHT = {"error": 1.0, "warn": 0.5, "info": 0.0}
 BANDS = [(90, "A (excellent)"), (75, "B (good)"), (60, "C (needs work)"), (0, "D (poor)")]
@@ -34,13 +35,16 @@ class LintResult:
 def lint_payload(payload: dict) -> LintResult:
     """Run all applicable checks; payloads come from HubClient.fetch() or a fixture file.
 
-    The checks module is collapsed behind ``run_checks(payload, repo_type)``, which
-    parses the card once, handles dispatch, dedup and sort. This function adds
-    the score, band and severity counts on top.
+    The payload's identity fields (repo_id, type) come from
+    ``normalize_payload``, the single home of the key defaults. The checks
+    module is collapsed behind ``run_checks(payload, repo_type)``, which
+    builds its Facts from the same normalization, parses the card once,
+    handles dispatch, dedup and sort. This function adds the score, band and
+    severity counts on top.
     """
-    repo_type = payload.get("type", "model")
-    result = LintResult(repo_id=payload.get("repo_id", "?"), repo_type=repo_type)
-    result.findings = run_checks(payload, repo_type)
+    p = normalize_payload(payload)
+    result = LintResult(repo_id=p.repo_id, repo_type=p.type)
+    result.findings = run_checks(payload, p.type)
 
     result.errors = sum(1 for f in result.findings if f.severity == "error")
     result.warnings = sum(1 for f in result.findings if f.severity == "warn")
